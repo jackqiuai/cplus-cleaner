@@ -161,7 +161,9 @@ fn is_strict_download_dir(path: &Path) -> bool {
     let p = common::canonical(path);
     let home = common::home();
     // Direct child of user root (e.g. C:\Users\jack\SomeInstaller.exe).
-    if p.parent().is_some_and(|parent| common::key(parent) == common::key(&home)) {
+    if p.parent()
+        .is_some_and(|parent| common::key(parent) == common::key(&home))
+    {
         return true;
     }
     for dir in [
