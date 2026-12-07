@@ -95,9 +95,21 @@ pub fn is_component_path(path: &Path) -> bool {
         return true;
     }
     // Skip the Temp tree: it is not an app location, and tests rely on scanning inside it.
+    // Honor whatever TEMP/TMP currently point at, not just the default LOCALAPPDATA\Temp:
+    // CI runners redirect TEMP to a sibling of the profile (e.g. cplus-cleaner-ci-temp),
+    // and tempfile creates directories whose name starts with a dot (".tmpXXX") which
+    // the dot-segment rule below would otherwise treat as a hidden app-data folder.
+    let mut temp_roots: Vec<PathBuf> = Vec::new();
     if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-        let temp = PathBuf::from(local).join("Temp");
-        if common::inside(&p, &temp) {
+        temp_roots.push(PathBuf::from(local).join("Temp"));
+    }
+    for var in ["TEMP", "TMP"] {
+        if let Some(dir) = std::env::var_os(var) {
+            temp_roots.push(PathBuf::from(dir));
+        }
+    }
+    for temp in &temp_roots {
+        if common::inside(&p, temp) {
             return false;
         }
     }
