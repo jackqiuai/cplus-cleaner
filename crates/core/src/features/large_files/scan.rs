@@ -3,6 +3,14 @@ use cplus_platform_windows::filesystem::large_scan::{self, Event, ScanMode};
 
 use crate::features::file_scan::Policy;
 
+fn is_exe(path: &Path) -> bool {
+    path.extension()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_ascii_lowercase()
+        .eq_ignore_ascii_case("exe")
+}
+
 pub fn scan(ctx: &Context) -> Result<ScanResult> {
     scan_root(&common::system_drive(), MINIMUM, ctx)
 }
@@ -65,7 +73,14 @@ pub fn scan_root_with_mode(
         minimum,
         mode,
         &|| ctx.cancel.cancelled(),
-        &|path| policy.excludes(path) || excluded_file_type(path),
+        &|path| {
+            policy.excludes(path)
+                || excluded_file_type(path)
+                // Any file inside a component/app path is excluded, regardless of extension.
+                || super::is_component_path(path)
+                // Exclude every exe UNLESS it positively looks like a cleanable installer.
+                || is_exe(path) && !super::is_cleanable_installer_exe(path, &installed)
+        },
         &mut |event| match event {
             Event::Visit {
                 path,
@@ -90,6 +105,8 @@ pub fn scan_root_with_mode(
                     if !common::inside(path, &root)
                         || policy.excludes(path)
                         || excluded_file_type(path)
+                        || super::is_component_path(path)
+                        || is_exe(path) && !super::is_cleanable_installer_exe(path, &installed)
                         || !seen.insert(common::key(path))
                     {
                         return Ok(());

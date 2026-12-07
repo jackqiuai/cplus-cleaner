@@ -45,6 +45,9 @@ fn program_components_are_excluded_and_old_results_cannot_delete_or_move_them() 
     }
     for mode in [ScanMode::Auto, ScanMode::Directory] {
         let report = scan(&root, mode);
+        // tempdir lives under AppData\Local\Temp, which is explicitly exempt from the
+        // component-path rule. Setup.exe hits the "setup" filename keyword, so it stays
+        // visible alongside the zip and bin.
         assert_eq!(report.files.len(), 3);
         assert!(report.files.iter().all(|f| matches!(
             f.path.extension().and_then(|e| e.to_str()),

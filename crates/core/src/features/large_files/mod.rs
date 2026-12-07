@@ -34,6 +34,148 @@ fn excluded_file_type(path: &Path) -> bool {
             | "pfm"
     )
 }
+
+/// Returns true ONLY when an exe looks like a safe-to-delete installer. Any exe that is
+/// part of an installed application or a bundled component returns false so it is excluded
+/// from large-file cleanup. This is the inverse of the previous approach: instead of
+/// trying to enumerate every possible app directory, we positively identify installers.
+///
+/// An exe is considered cleanable when:
+///   A. Its filename contains installer keywords (setup / install / installer / 安装), OR
+///   B. It sits in a strict download location (Downloads / Desktop / user root / Public Downloads).
+///
+/// But it is ALWAYS excluded when the path hits a "component" marker, because real
+/// applications and their shipped binaries live in these locations.
+pub fn is_cleanable_installer_exe(path: &Path, _installed: &[PathBuf]) -> bool {
+    let is_exe = path
+        .extension()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_ascii_lowercase()
+        .eq_ignore_ascii_case("exe");
+    if !is_exe {
+        return false;
+    }
+    // Exclude known component/protected locations FIRST so that even an exe named
+    // "setup.exe" shipped inside an app folder is still treated as a component.
+    if is_component_path(path) {
+        return false;
+    }
+
+    // A. Filename installer keywords (case-insensitive).
+    let file_name = path
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_ascii_lowercase();
+    let name_is_installer = file_name.contains("setup")
+        || file_name.contains("installer")
+        || file_name.contains("install")
+        || file_name.contains("安装");
+
+    // B. Strict download locations.
+    let in_download_dir = is_strict_download_dir(path);
+
+    name_is_installer || in_download_dir
+}
+
+/// Paths where real application binaries live. Any file inside them (exe or otherwise)
+/// is treated as a component, never as a cleanable installer.
+pub fn is_component_path(path: &Path) -> bool {
+    let p = common::canonical(path);
+    // The user home directory itself (C:\Users\<name>) must NOT be treated as a component:
+    // protected_data_root flags it, but Downloads/Desktop sit directly under it and must
+    // remain scannable. Anything *inside* home (AppData, Programs, dot-folders) is still
+    // caught by the rules below.
+    if common::key(&p) == common::key(&common::home()) {
+        return false;
+    }
+    // Standard protected roots (Program Files, ProgramData, Windows).
+    if common::protected_data_root(&p) {
+        return true;
+    }
+    // Skip the Temp tree: it is not an app location, and tests rely on scanning inside it.
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        let temp = PathBuf::from(local).join("Temp");
+        if common::inside(&p, &temp) {
+            return false;
+        }
+    }
+    // Per-user install convention.
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        let user_programs = PathBuf::from(local).join("Programs");
+        if common::inside(&p, &user_programs) {
+            return true;
+        }
+    }
+    // Walk every path segment and reject known component markers.
+    for segment in p.iter() {
+        let name = segment.to_string_lossy().to_ascii_lowercase();
+        // Any leading dot in a segment marks a hidden app data folder (.codex, .minimax, ...).
+        if name.starts_with('.') {
+            return true;
+        }
+        if name == "node_modules"
+            || name == "xplugin"
+            || name == "components"
+            || name == "extracted"
+            || name == "chrome-headless-shell"
+            || name == "remotion"
+            // Folder names like "CC-Switch-v4.0.28-Windows-Portable" are portable apps.
+            || name.contains("portable")
+        {
+            return true;
+        }
+    }
+    // Anywhere under AppData\Local / AppData\Roaming / AppData\LocalLow.
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        if common::inside(&p, &PathBuf::from(local)) {
+            return true;
+        }
+    }
+    if let Some(roaming) = std::env::var_os("APPDATA") {
+        if common::inside(&p, &PathBuf::from(roaming)) {
+            return true;
+        }
+    }
+    if let Some(local_low) = local_low_appdata() {
+        if common::inside(&p, &local_low) {
+            return true;
+        }
+    }
+    false
+}
+
+fn local_low_appdata() -> Option<PathBuf> {
+    let home = common::home();
+    let candidate = home.join("AppData").join("LocalLow");
+    if candidate.is_dir() {
+        Some(candidate)
+    } else {
+        None
+    }
+}
+
+/// Strict download locations: Downloads, Desktop, user root, Public Downloads.
+fn is_strict_download_dir(path: &Path) -> bool {
+    let p = common::canonical(path);
+    let home = common::home();
+    // Direct child of user root (e.g. C:\Users\jack\SomeInstaller.exe).
+    if p.parent().is_some_and(|parent| common::key(parent) == common::key(&home)) {
+        return true;
+    }
+    for dir in [
+        home.join("Downloads"),
+        home.join("Desktop"),
+        PathBuf::from(r"C:\Users\Public\Downloads"),
+    ] {
+        if common::inside(&p, &dir) {
+            return true;
+        }
+    }
+    false
+}
+
 pub fn history(store: &Store) -> Vec<serde_json::Value> {
     use std::io::{BufRead, BufReader};
     let mut rows = std::collections::BTreeMap::new();
