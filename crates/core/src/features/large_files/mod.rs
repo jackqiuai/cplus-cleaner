@@ -128,20 +128,20 @@ pub fn is_component_path(path: &Path) -> bool {
         }
     }
     // Anywhere under AppData\Local / AppData\Roaming / AppData\LocalLow.
-    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-        if common::inside(&p, &PathBuf::from(local)) {
-            return true;
-        }
+    if let Some(local) = std::env::var_os("LOCALAPPDATA")
+        && common::inside(&p, &PathBuf::from(local))
+    {
+        return true;
     }
-    if let Some(roaming) = std::env::var_os("APPDATA") {
-        if common::inside(&p, &PathBuf::from(roaming)) {
-            return true;
-        }
+    if let Some(roaming) = std::env::var_os("APPDATA")
+        && common::inside(&p, &PathBuf::from(roaming))
+    {
+        return true;
     }
-    if let Some(local_low) = local_low_appdata() {
-        if common::inside(&p, &local_low) {
-            return true;
-        }
+    if let Some(local_low) = local_low_appdata()
+        && common::inside(&p, &local_low)
+    {
+        return true;
     }
     false
 }
