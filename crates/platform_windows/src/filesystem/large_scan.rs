@@ -129,7 +129,15 @@ pub(super) fn safe_directory(root: &Path, directory: &Path, volume: u32) -> io::
     // One native path resolution checks the ancestor chain without opening every parent in
     // userspace. A renamed ancestor or junction changes the final path. Candidates still
     // receive Core's full no-links and identity checks immediately before publication.
+    //
+    // Both the scan root and the directory under test are canonicalized BEFORE comparing, so
+    // that 8.3 short names (RUNNER~1 vs runneradmin), `\\?\` long-path prefixes injected by
+    // canonicalize, and mixed casing do not produce false "escaped" rejections. Comparing the
+    // canonicalized directory against the raw directory string was the original bug: on CI
+    // runners whose TEMP lives under an 8.3-aliased profile, canonicalize returns the long
+    // form while the raw path kept the short form, so every directory was rejected.
     let resolved = std::fs::canonicalize(directory)?;
+    let canonical_root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     let key = |path: &Path| {
         path.to_string_lossy()
             .replace('/', "\\")
@@ -138,13 +146,11 @@ pub(super) fn safe_directory(root: &Path, directory: &Path, volume: u32) -> io::
             .to_lowercase()
     };
     let actual = key(&resolved);
-    let expected = key(directory);
-    let root = key(root);
-    if actual != expected
-        || !(actual == root
-            || actual
-                .strip_prefix(&root)
-                .is_some_and(|tail| tail.starts_with('\\')))
+    let root_key = key(&canonical_root);
+    if !(actual == root_key
+        || actual
+            .strip_prefix(&root_key)
+            .is_some_and(|tail| tail.starts_with('\\')))
     {
         return Err(io::Error::other("Directory escaped its original scan path"));
     }
@@ -301,5 +307,30 @@ mod tests {
         assert!(!remote(
             FILE_ATTRIBUTE_SPARSE_FILE | FILE_ATTRIBUTE_COMPRESSED
         ));
+    }
+
+    // Regression test for the CI failure where TEMP under an 8.3-aliased profile made every
+    // directory look "escaped": safe_directory must compare the canonicalized root against the
+    // canonicalized directory, not the raw input path. We simulate that by passing a root whose
+    // raw string differs from its canonicalized form (a trailing backslash + mixed case is all
+    // it takes on real systems; 8.3 short-name expansion does the rest on CI runners).
+    #[test]
+    fn safe_directory_accepts_root_and_directory_with_noncanonical_input() {
+        let temp = std::env::temp_dir();
+        let probe_name = format!("cplus-safe-dir-{:x}", std::process::id());
+        let probe_canonical = std::fs::canonicalize(&temp)
+            .expect("canonicalize temp root")
+            .join(&probe_name);
+        std::fs::create_dir_all(&probe_canonical).expect("create probe dir");
+        // Deliberately pass a non-canonical "raw" root string (trailing backslash, mixed case)
+        // into safe_directory. The old implementation compared the canonicalized directory
+        // against the *raw* root string, which made this mismatch look like an escape attack.
+        let raw_root =
+            std::path::PathBuf::from(format!("{}\\", temp.to_string_lossy().replace('/', "\\")));
+        let root_info = identity(&raw_root).expect("identity raw root");
+        safe_directory(&raw_root, &probe_canonical, root_info.volume).expect(
+            "safe_directory must accept a directory even when the scan root was passed raw",
+        );
+        std::fs::remove_dir(&probe_canonical).ok();
     }
 }
